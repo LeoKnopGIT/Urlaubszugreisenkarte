@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Urlaubszugreisenkarte</title>
+<meta name="description" content="Wohin komme ich mit dem Zug in X Stunden? Interaktive Europakarte mit echten Fahrplandaten und Filtern für Meer, Berge und Großstadt.">
+<meta name="referrer" content="no-referrer-when-downgrade">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="vendor/maplibre-gl.css">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<main id="map" aria-label="Karte der erreichbaren Bahnhöfe"></main>
+
+<aside id="panel">
+  <div id="scroll">
+  <form id="form" autocomplete="off">
+    <h1>Urlaubszugreisenkarte</h1>
+    <div class="field search">
+      <label for="from">Ab</label>
+      <input id="from" type="text" role="combobox" aria-expanded="false" aria-controls="suggest" aria-autocomplete="list" placeholder="Stadt oder Bahnhof" spellcheck="false">
+      <ul id="suggest" role="listbox" hidden></ul>
+    </div>
+    <div class="field">
+      <label for="when">Abfahrt</label>
+      <input id="when" type="datetime-local" required>
+    </div>
+    <div class="field time">
+      <label for="limit">Reisezeit bis</label>
+      <output id="limitOut" for="limit"></output>
+      <input id="limit" type="range" min="1" max="24" step="0.5">
+      <div id="scale" aria-hidden="true"></div>
+    </div>
+    <div class="two">
+      <div class="field"><label for="transfers">Umstiege</label>
+        <select id="transfers"><option value="">beliebig</option><option value="0">nur direkt</option><option value="1">höchstens 1</option><option value="2">höchstens 2</option></select></div>
+      <div class="field"><label for="modes">Züge</label>
+        <select id="modes"><option value="all">alle</option><option value="regional">nur Nahverkehr</option></select></div>
+    </div>
+  </form>
+
+  <section id="results">
+    <div class="chips" role="group" aria-label="Reiseziele filtern">
+      <button type="button" data-chip="sea" aria-pressed="false">Meer</button>
+      <button type="button" data-chip="mtn" aria-pressed="false">Berge</button>
+      <button type="button" data-chip="city" aria-pressed="false">Großstadt</button>
+    </div>
+    <div class="listhead">
+      <p id="count" role="status"></p>
+      <label>Sortiert nach <select id="sort">
+        <option value="far">am weitesten</option><option value="quick">schnellste Fahrt</option><option value="near" hidden disabled>am nächsten dran</option>
+      </select></label>
+    </div>
+    <ol id="list"></ol>
+  </section>
+
+  <section id="detail" hidden></section>
+
+  </div>
+  <footer>Fahrpläne: <a href="https://transitous.org/sources/" target="_blank" rel="noopener">Transitous</a> · Orte: <a href="https://www.geonames.org/" target="_blank" rel="noopener">GeoNames</a> · <a href="https://github.com/LeoKnopGIT/Urlaubszugreisenkarte" target="_blank" rel="noopener">Projekt und Kontakt</a> · Alle Angaben ohne Gewähr</footer>
+</aside>
+<div id="tip" hidden></div>
+</body>
+</html>

@@ -1,0 +1,8 @@
+{
+  "name": "urlaubszugreisenkarte",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Wohin komme ich mit dem Zug in X Stunden? Interaktive Europakarte mit echten Fahrplandaten.",
+  "type": "module",
+  "scripts": { "start": "python3 -m http.server 8090 --bind 127.0.0.1 --directory docs", "test": "node --test" }
+}
