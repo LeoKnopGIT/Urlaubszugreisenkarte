@@ -25,6 +25,9 @@ export function terrain(lat, lon) {
 
 // --- Orte ----------------------------------------------------------------
 export let places = [];
+/** Suchschlüssel erst bei Bedarf: für alle Orte zusammen kostet das spürbar Zeit. */
+const keysOf = p => p.keys ??= [...new Set([p.name, ...p.alt].map(fold))];
+export const warmSearch = () => { places.forEach(keysOf); };
 const placeGrid = new Map();
 const cell = (a, b) => a * 10000 + b;
 
@@ -34,7 +37,6 @@ export function init(meta, raster, tsv) {
   places = tsv.split('\n').map(l => {
     const [name, country, lat, lon, pop, tz, alt] = l.split('\t');
     const p = { name, country, lat: +lat, lon: +lon, pop: +pop, tz, alt: alt ? alt.split('|') : [] };
-    p.keys = [...new Set([p.name, ...p.alt].map(fold))];
     return p;
   });
   placeGrid.clear();
@@ -64,11 +66,11 @@ export function searchPlaces(q, limit = 6) {
   if (f.length < 2) return [];
   const exact = [], prefix = [];
   for (const p of places) { // nach Einwohnern sortiert
-    if (p.keys.includes(f)) exact.push(p);
-    else if (prefix.length < limit && p.keys.some(k => k.startsWith(f))) prefix.push(p);
+    if (keysOf(p).includes(f)) exact.push(p);
+    else if (prefix.length < limit && keysOf(p).some(k => k.startsWith(f))) prefix.push(p);
   }
   // Ein exakt gleichnamiges Dorf soll die gemeinte Großstadt nicht verdrängen
-  const weight = p => p.pop * (p.keys.includes(f) ? 20 : 1);
+  const weight = p => p.pop * (keysOf(p).includes(f) ? 20 : 1);
   return [...exact, ...prefix].sort((a, b) => weight(b) - weight(a)).slice(0, limit)
     .map(p => ({ name: [p.name, ...p.alt].find(n => fold(n) === f) ?? p.name, country: p.country, lat: p.lat, lon: p.lon, tz: p.tz }));
 }
@@ -90,11 +92,18 @@ export const isPart = n => /haltestelle|\bhall\b|gleis|\bquai\b|bstg|reisebüro|
 
 /** Fasst Bahnsteige und Mehrfacheinträge verschiedener Fahrplanquellen zu Bahnhöfen zusammen. */
 export function mergeStations(all) {
+  // Namen wiederholen sich je Gleis und Quelle, daher nur einmal umformen
+  const names = new Map();
+  const tidy = raw => {
+    let n = names.get(raw);
+    if (!n) { const name = tidyName(raw); names.set(raw, n = { name, key: fold(name) }); }
+    return n;
+  };
   const rail = all.filter(x => isRail(x.place.modes))
     .sort((a, b) => (b.place.importance ?? 0) - (a.place.importance ?? 0));
   const buckets = new Map(), out = [];
   for (const { place, duration, k } of rail) {
-    const name = tidyName(place.name), key = fold(name);
+    const { name, key } = tidy(place.name);
     const r = Math.floor(place.lat * 50), c = Math.floor(place.lon * 50);
     let hit = null;
     search: for (let i = r - 1; i <= r + 1; i++) for (let j = c - 1; j <= c + 1; j++) {
@@ -123,7 +132,17 @@ export function toRow(s) {
   const t = terrain(s.lat, s.lon), p = placeAt(s.lat, s.lon);
   // „Gare du Nord“ allein sagt wenig: bei Großstädten den Ort voranstellen
   const f = fold(s.name);
-  const name = p?.pop >= 100000 && !p.keys.some(k => k.length > 3 && f.includes(k)) ? `${p.name}, ${s.name}` : s.name;
+  const name = p?.pop >= 100000 && !keysOf(p).some(k => k.length > 3 && f.includes(k)) ? `${p.name}, ${s.name}` : s.name;
   return [name, +s.lat.toFixed(5), +s.lon.toFixed(5), s.min, Math.max(0, s.k - 1), s.fast ? 1 : 0,
     t.sea, t.mtn, t.peak, p?.name ?? '', p?.pop ?? 0, p?.country ?? ''];
+}
+
+/**
+ * Liegt ein Termin hinter dem letzten Fahrplantag, liefert dies den spätesten
+ * gleichen Wochentag, für den es Daten gibt. local: 'JJJJ-MM-TTThh:mm', last: 'JJJJ-MM-TT'
+ */
+export function typicalDay(local, last) {
+  const day = Date.parse(local.slice(0, 10) + 'T00:00Z'), end = Date.parse(last + 'T00:00Z'), WEEK = 7 * 864e5;
+  if (!(day > end)) return local;
+  return new Date(day - Math.ceil((day - end) / WEEK) * WEEK).toISOString().slice(0, 10) + local.slice(10);
 }

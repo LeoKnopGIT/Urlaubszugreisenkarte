@@ -1,5 +1,5 @@
 // Läuft als Web Worker: fragt Transitous direkt ab und rechnet, ohne die Oberfläche zu blockieren.
-import { COLS, EUROPE, init, isFast, isPart, isRail, km, mergeStations, searchPlaces, tidyName, toRow } from './lib.js';
+import { COLS, EUROPE, init, isFast, isPart, isRail, km, mergeStations, searchPlaces, tidyName, toRow, warmSearch } from './lib.js';
 
 const API = 'https://api.transitous.org/api';
 const MIN = 60e3, HOUR = 60 * MIN;
@@ -18,16 +18,24 @@ const ready = Promise.all([
 ]).then(([meta, grid, places]) => init(meta, new Uint8Array(grid), places));
 ready.catch(() => {}); // wird bei der ersten Anfrage gemeldet
 
+const pause = ms => new Promise(r => setTimeout(r, ms));
+
 async function api(path, params, signal) {
   let res;
-  try {
+  const url = `${API}${path}?${new URLSearchParams(params)}`;
+  for (let attempt = 0; ; attempt++) try {
     // Der Referer sagt Transitous, welche Anwendung anfragt (statt User-Agent)
-    res = await fetch(`${API}${path}?${new URLSearchParams(params)}`, { signal: AbortSignal.any([signal, AbortSignal.timeout(120e3)]), referrerPolicy: 'no-referrer-when-downgrade' });
+    res = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(120e3)]), referrerPolicy: 'no-referrer-when-downgrade' });
     if (res.ok) return await res.json();
+    if (attempt || (res.status !== 429 && res.status < 500)) break;
+    await pause(2500);
+    signal.throwIfAborted();
   } catch (e) {
     if (signal.aborted) throw e;
+    if (!attempt && e.name !== 'TimeoutError') { await pause(1500); continue; } // kurzer Aussetzer
     throw new Error('Der Fahrplandienst Transitous antwortet gerade nicht. Bitte noch einmal versuchen.');
   }
+  if (res.status === 429) throw new Error('Gerade gibt es zu viele Anfragen an den Fahrplandienst. Bitte eine Minute warten und noch einmal versuchen.');
   throw new Error(`Der Fahrplandienst Transitous meldet einen Fehler (${res.status}).`);
 }
 
@@ -42,22 +50,53 @@ async function cached(key, ttl, make) {
   return value;
 }
 
+/** Wie cached, übersteht aber auch das Neuladen der Seite. */
+const DISK = 'suchen-v1';
+async function kept(key, ttl, make) {
+  const url = 'https://cache.invalid/' + encodeURIComponent(key);
+  const disk = await self.caches?.open(DISK).catch(() => null); // im privaten Modus evtl. gesperrt
+  const age = r => Date.now() - +r.headers.get('x-at');
+  const hit = await disk?.match(url).catch(() => null);
+  if (hit && age(hit) < ttl) return hit.json();
+  const value = await make();
+  if (disk) (async () => {
+    for (const k of await disk.keys()) if (age(await disk.match(k)) >= ttl) await disk.delete(k);
+    await disk.put(url, new Response(JSON.stringify(value), { headers: { 'x-at': Date.now() } }));
+  })().catch(() => {});
+  return value;
+}
+
 const routing = q => ({
   time: q.time, transitModes: MODES[q.modes] ?? MODES.all, ...(q.transfers && { maxTransfers: q.transfers }),
 });
 const coord = (lat, lon) => `${(+lat).toFixed(5)},${(+lon).toFixed(5)}`;
 
 const routes = {
-  async search({ q }, signal) {
-    const text = q.trim().slice(0, 80);
-    if (text.length < 2) return [];
-    const cities = searchPlaces(text, 5).map(p => ({ kind: 'city', ...p }));
-    const stations = await cached('geo' + text.toLowerCase(), 24 * HOUR, async () => {
+  /** Städte aus der mitgelieferten Liste: sofort da, ohne Netz */
+  async cities({ q }) {
+    await ready;
+    return searchPlaces(q, 5).map(p => ({ kind: 'city', ...p }));
+  },
+
+  stations({ q }, signal) {
+    const text = q.slice(0, 80);
+    return cached('geo' + text.toLowerCase(), 24 * HOUR, async () => {
       const r = await api('/v1/geocode', { text, type: 'STOP', language: 'de', numResults: 20 }, signal);
       return r.filter(x => EUROPE.has(x.country) && isRail(x.modes)).slice(0, 5)
         .map(x => ({ kind: 'station', name: tidyName(x.name), country: x.country, lat: x.lat, lon: x.lon, tz: x.tz }));
-    }).catch(() => []); // Städtesuche funktioniert auch ohne Dienst
-    return [...cities, ...stations];
+    });
+  },
+
+  /** Letzter Tag mit vollständigem Fahrplan: die spätesten Ankünfte in Wien Hbf verraten ihn. */
+  horizon(q, signal) {
+    return kept('horizon', 12 * HOUR, async () => {
+      const r = await api('/v6/stoptimes', { center: '48.18597,16.3783', radius: 300, n: 4, arriveBy: true, direction: 'EARLIER',
+        mode: 'HIGHSPEED_RAIL', time: new Date(Date.now() + 400 * 24 * HOUR).toISOString() }, signal);
+      const last = Math.max(...r.stopTimes.map(s => Date.parse(s.place.arrival ?? s.place.departure)));
+      if (!Number.isFinite(last)) throw new Error('Das Fahrplanende ist unbekannt.');
+      // Der letzte Tag enthält nur noch Nachzügler, der davor endet um Mitternacht
+      return new Date(last - 48 * HOUR).toISOString().slice(0, 10);
+    });
   },
 
   /** Wichtigster Bahnhof nahe einem Ort */
@@ -79,8 +118,9 @@ const routes = {
   reach(q, signal) {
     // withFields verkleinert die Antwort; ältere Serverversionen ignorieren es
     const p = { one: coord(q.lat, q.lon), maxTravelTime: q.max, ...routing(q), withFields: 'name,lat,lon,modes,importance,duration,k' };
-    return cached('reach' + JSON.stringify(p), HOUR, async () => {
+    return kept('reach' + JSON.stringify(p), HOUR, async () => {
       const r = await api('/v6/one-to-all', p, signal);
+      await ready;
       return { cols: COLS, rows: mergeStations(r.all ?? []).map(toRow) };
     });
   },
@@ -108,9 +148,9 @@ onmessage = async ({ data: { id, route, params, abort } }) => {
   const ctl = new AbortController();
   running.set(id, ctl);
   try {
-    await ready;
     const value = await routes[route](params, ctl.signal);
     postMessage({ id, value });
+    if (route === 'reach') setTimeout(() => ready.then(warmSearch), 300);
   } catch (e) {
     if (!ctl.signal.aborted) console.warn(e);
     postMessage({ id, error: e.message });

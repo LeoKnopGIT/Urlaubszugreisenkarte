@@ -7,6 +7,10 @@
 <meta name="description" content="Wohin komme ich mit dem Zug in X Stunden? Interaktive Europakarte mit echten Fahrplandaten und Filtern für Meer, Berge und Großstadt.">
 <meta name="referrer" content="no-referrer-when-downgrade">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://api.transitous.org" crossorigin>
+<link rel="preconnect" href="https://tiles.openfreemap.org" crossorigin>
+<link rel="modulepreload" href="vendor/maplibre-gl.mjs">
+<link rel="modulepreload" href="lib.js">
 <link rel="stylesheet" href="vendor/maplibre-gl.css">
 <link rel="stylesheet" href="style.css">
 <script type="module" src="app.js"></script>
@@ -26,6 +30,7 @@
     <div class="field">
       <label for="when">Abfahrt</label>
       <input id="when" type="datetime-local" required>
+      <p id="notice" class="notice" role="status" hidden></p>
     </div>
     <div class="field time">
       <label for="limit">Reisezeit bis</label>
@@ -61,6 +66,7 @@
   </div>
   <footer>Fahrpläne: <a href="https://transitous.org/sources/" target="_blank" rel="noopener">Transitous</a> · Orte: <a href="https://www.geonames.org/" target="_blank" rel="noopener">GeoNames</a> · <a href="https://github.com/LeoKnopGIT/Urlaubszugreisenkarte" target="_blank" rel="noopener">Projekt und Kontakt</a> · Alle Angaben ohne Gewähr</footer>
 </aside>
+<div id="bar" aria-hidden="true"></div>
 <div id="tip" hidden></div>
 </body>
 </html>

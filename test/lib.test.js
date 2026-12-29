@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
-import { init, km, mergeStations, placeAt, searchPlaces, terrain, tidyName } from '../docs/lib.js';
+import { init, km, mergeStations, placeAt, searchPlaces, terrain, tidyName, typicalDay } from '../docs/lib.js';
 
 const read = f => readFileSync(new URL('../docs/data/' + f, import.meta.url));
 init(JSON.parse(read('terrain.json')), gunzipSync(read('terrain.bin.gz')), gunzipSync(read('places.tsv.gz')).toString());
@@ -52,3 +52,10 @@ test('Mehrfacheinträge werden zusammengefasst, Busse entfernt', () => {
 });
 
 test('Großschreibung', () => { assert.equal(tidyName('ROMA TERMINI'), 'Roma Termini'); assert.equal(tidyName('Köln Hbf'), 'Köln Hbf'); });
+
+test('Ersatztag hinter dem Fahrplanende', () => {
+  assert.equal(typicalDay('2027-07-13T08:00', '2027-03-17'), '2027-03-16T08:00'); // Dienstag
+  assert.equal(typicalDay('2027-03-24T08:00', '2027-03-17'), '2027-03-17T08:00');
+  assert.equal(typicalDay('2027-03-17T23:10', '2027-03-17'), '2027-03-17T23:10');
+  assert.equal(typicalDay('2027-01-05T08:00', '2027-03-17'), '2027-01-05T08:00');
+});

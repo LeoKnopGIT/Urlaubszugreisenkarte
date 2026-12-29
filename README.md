@@ -22,6 +22,8 @@ GitHub Pages liefert den Ordner `docs/` des Zweigs `main` aus.
 
 - Die Reisezeit läuft ab der eingestellten Abfahrt, Warten am Bahnhof zählt mit.
   Eine andere Uhrzeit kann deshalb andere Ziele ergeben.
+- Transitous kennt Fahrpläne nur einige Wochen im Voraus. Für spätere Termine rechnet die App mit dem letzten
+  verfügbaren gleichen Wochentag und weist darauf hin.
 - Fußwege und U-Bahnen zum Umsteigen (z. B. zwischen Pariser Bahnhöfen) sind erlaubt, Busse und Trams nicht.
 - **Meer**: höchstens 5 km bis zur Küste. Flussmündungen und schmale Förden zählen nicht.
 - **Berge**: höchstens 5 km bis zu Gelände mit mindestens 700 m Höhenunterschied und Gipfeln ab 1000 m.

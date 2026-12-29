@@ -1,4 +1,5 @@
 import * as maplibregl from './vendor/maplibre-gl.mjs';
+import { typicalDay } from './lib.js';
 maplibregl.setWorkerUrl(new URL('./vendor/maplibre-gl-worker.mjs', import.meta.url).href);
 
 const $ = id => document.getElementById(id);
@@ -9,7 +10,7 @@ const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const region = new Intl.DisplayNames(['de'], { type: 'region' });
 const nf = new Intl.NumberFormat('de-DE');
 
-const state = { origin: null, limit: 5, chips: new Set(), sort: 'far', stations: [], loaded: 0 };
+const state = { origin: null, limit: 5, chips: new Set(), sort: 'far', stations: [], ranked: [], loaded: 0, depart: '' };
 
 // --- Hilfen ---------------------------------------------------------------
 function el(tag, props = {}, ...kids) {
@@ -53,7 +54,7 @@ function toUTC(local, tz) {
   return new Date(t).toISOString();
 }
 const query = extra => ({
-  lat: state.origin.lat, lon: state.origin.lon, time: toUTC($('when').value, state.origin.tz ?? 'Europe/Berlin'),
+  lat: state.origin.lat, lon: state.origin.lon, time: toUTC(state.depart, state.origin.tz ?? 'Europe/Berlin'),
   modes: $('modes').value, transfers: $('transfers').value, ...extra,
 });
 
@@ -126,43 +127,72 @@ function fit(points, max = 9) {
 
 // --- Laden ----------------------------------------------------------------
 let loading, requested = 0;
-async function load(refit = true) {
+const showDay = (local, opt) => new Date(local.slice(0, 10) + 'T12:00Z').toLocaleDateString('de-DE', { timeZone: 'UTC', ...opt });
+/** Setzt state.depart; hinter dem Fahrplanende auf einen vergleichbaren Tag, mit Hinweis. */
+async function chooseDay(signal) {
+  const wish = $('when').value;
+  let depart = wish;
+  if (Date.parse(wish) > Date.now() + 40 * 864e5) { // so weit reicht der Fahrplan immer
+    const last = await ask('horizon', {}, signal).catch(e => { if (e.name === 'AbortError') throw e; });
+    if (last) depart = typicalDay(wish, last);
+  }
+  state.depart = depart;
+  $('notice').hidden = depart === wish;
+  if (depart !== wish) $('notice').textContent = `Für den ${showDay(wish, { day: 'numeric', month: 'long', year: 'numeric' })} gibt es noch keinen Fahrplan. Gezeigt wird ein typischer ${showDay(depart, { weekday: 'long' })} (${showDay(depart, { day: 'numeric', month: 'long' })}). Züge und Zeiten können noch abweichen.`;
+}
+/** grow: gleiche Suche, nur mehr Reisezeit. Die bisherigen Ziele bleiben dabei gültig und sichtbar. */
+async function load(refit = true, grow = false) {
   if (!state.origin || !$('when').value) return;
   loading?.abort();
   const ctl = loading = new AbortController();
   const bucket = requested = BUCKETS.find(b => b >= state.limit);
-  state.loaded = 0; // bis die Antwort da ist, gilt die alte Liste nicht mehr
-  closeDetail();
-  document.body.classList.add('busy');
-  $('list').replaceChildren();
-  message('Fahrpläne werden durchsucht …');
-  const slow = setTimeout(() => message('Der Fahrplandienst antwortet gerade langsam. Lange Reisezeiten können bis zu einer Minute dauern …'), 6000);
+  document.body.classList.add('loading');
+  const wait = text => { if (!grow) message(text); };
+  if (!grow) {
+    state.loaded = 0;
+    closeDetail();
+    document.body.classList.add('busy');
+    $('list').replaceChildren(...Array.from({ length: 6 }, () => el('li', { className: 'ghost' }, el('i'), el('i'))));
+    wait('Fahrpläne werden durchsucht …');
+    originMarker.setLngLat([state.origin.lon, state.origin.lat]).addTo(map);
+  }
+  const slow = setTimeout(() => wait('Der Fahrplandienst antwortet gerade langsam. Lange Reisezeiten können bis zu einer Minute dauern …'), 6000);
   try {
+    if (!grow) await chooseDay(ctl.signal);
     const { cols, rows } = await ask('reach', query({ max: bucket * 60 }), ctl.signal);
-    state.stations = rows.map((r, id) => {
-      const s = Object.fromEntries(cols.map((c, i) => [c, r[i]]));
-      return Object.assign(s, { id, km: km(state.origin, s) });
-    });
-    await mapReady;
     if (ctl.signal.aborted) return;
-    map.getSource('stations').setData({ type: 'FeatureCollection', features: state.stations.map(s => ({
+    state.stations = rows.map((r, id) => {
+      const s = { id };
+      cols.forEach((c, i) => { s[c] = r[i]; });
+      s.km = km(state.origin, s);
+      s.kmLon = 111.2 * Math.cos(s.lat * Math.PI / 180);
+      return s;
+    });
+    state.ranked = state.stations.map(s => [weight(s), s]).sort((a, b) => b[0] - a[0]).map(x => x[1]);
+    state.loaded = bucket;
+    clearTimeout(slow);
+    document.body.classList.remove('busy');
+    refresh(); // die Liste muss nicht auf das Kartenbild warten
+    const stations = state.stations;
+    await mapReady;
+    if (stations !== state.stations) return;
+    map.getSource('stations').setData({ type: 'FeatureCollection', features: stations.map(s => ({
       type: 'Feature', id: s.id, geometry: { type: 'Point', coordinates: [s.lon, s.lat] },
       properties: { min: s.min, fast: s.fast, sea: s.sea, mtn: s.mtn, pop: s.pop },
     })) });
-    state.loaded = bucket;
-    originMarker.setLngLat([state.origin.lon, state.origin.lat]).addTo(map);
-    clearTimeout(slow);
-    refresh();
-    if (refit) fit(state.stations.filter(s => s.min <= state.limit * 60).map(s => [s.lon, s.lat]));
+    if (refit && $('detail').hidden) fit(stations.filter(s => s.min <= state.limit * 60).map(s => [s.lon, s.lat]));
   } catch (e) {
-    if (e.name === 'AbortError') return;
-    state.stations = []; state.loaded = requested = 0;
-    mapReady.then(() => map.getSource('stations').setData(empty));
-    $('list').replaceChildren();
+    if (e.name === 'AbortError' || ctl.signal.aborted) return;
+    if (!grow) {
+      state.stations = []; state.ranked = []; state.loaded = 0;
+      mapReady.then(() => map.getSource('stations').setData(empty));
+      $('list').replaceChildren();
+    }
+    requested = state.loaded;
     message(e.message, true);
   } finally {
     clearTimeout(slow);
-    if (loading === ctl) document.body.classList.remove('busy');
+    if (loading === ctl) document.body.classList.remove('busy', 'loading');
   }
 }
 function message(text, error = false) { $('count').textContent = text; $('count').classList.toggle('error', error); }
@@ -176,12 +206,16 @@ const SORT = {
 };
 // Die Stationen kommen nach Bedeutung sortiert vom Server, id ist also der Rang.
 const weight = s => (s.pop + 5000) * (s.fast ? 4 : 1) / Math.sqrt(s.id + 10);
+const apart = (a, b, gap) => { // schnelle Näherung, genügt für kurze Abstände
+  const y = (a.lat - b.lat) * 111.2;
+  return y > gap || y < -gap || Math.hypot(y, (a.lon - b.lon) * a.kmLon) > gap;
+};
 /** Je Gegend das bedeutendste Ziel, dann nach Wunsch sortiert. */
 function pick() {
   const nature = state.chips.has('sea') || state.chips.has('mtn'), gap = nature ? 12 : 30, out = [];
-  const pool = state.stations.filter(s => matches(s) && s.km > 15 && (nature || s.pop >= 20000)).sort((a, b) => weight(b) - weight(a));
+  const pool = state.ranked.filter(s => matches(s) && s.km > 15 && (nature || s.pop >= 20000));
   for (const s of pool) {
-    if (out.every(o => km(o, s) > gap)) out.push(s);
+    if (out.every(o => apart(o, s, gap))) out.push(s);
   }
   return out.sort(SORT[state.sort]).slice(0, 40);
 }
@@ -192,6 +226,12 @@ function hint(s) {
   return h.join(', ') || (s.country ? region.of(s.country) : '');
 }
 function refresh() {
+  drawLimit();
+  paintMap();
+  saveHash();
+  drawList();
+}
+function drawLimit() {
   $('limitOut').textContent = hours(state.limit);
   const pct = (state.limit - 1) / 23 * 100;
   $('limit').style.setProperty('--track', `linear-gradient(90deg, ${COLORS.map((c, i) => `${c} ${pct * i / 5}% ${pct * (i + 1) / 5}%`).join(', ')}, #dcd9e3 ${pct}%)`);
@@ -200,11 +240,12 @@ function refresh() {
     e.style.setProperty('--c', c);
     return e;
   }));
-  paintMap();
-  saveHash();
+}
+function drawList() {
   if (!state.loaded) return;
   const n = state.stations.filter(matches).length;
-  message(n ? `${nf.format(n)} Bahnhöfe erreichbar` : state.chips.size
+  if (state.limit > state.loaded) message(`${nf.format(n)} Bahnhöfe bis ${hours(state.loaded)}, weitere werden geladen …`);
+  else message(n ? `${nf.format(n)} Bahnhöfe erreichbar` : state.chips.size
     ? 'Kein passendes Ziel in dieser Zeit. Erhöhe die Reisezeit oder nimm einen Filter heraus.'
     : 'In dieser Zeit ist kein Bahnhof erreichbar. Wähle mehr Reisezeit oder eine andere Abfahrt.');
   $('list').replaceChildren(...pick().map(s => {
@@ -233,7 +274,7 @@ async function openDetail(s, fromList = false) {
   closeDetail();
   focusBack = before;
   const ctl = detailCtl = new AbortController();
-  const back = el('button', { type: 'button', className: 'plain', textContent: '‹ Alle Ziele', onclick: closeDetail });
+  const back = el('button', { type: 'button', className: 'plain', textContent: '‹ Alle Ziele', onclick: goBack });
   const wiki = el('div', { className: 'wiki' });
   const trips = el('div', {}, el('p', { className: 'sub', textContent: 'Verbindungen werden gesucht …' }));
   const facts = [['Schnellste Ankunft', `nach ${dur(s.min)}, ${changes(s.transfers)}`], ['Luftlinie', `${nf.format(Math.round(s.km))} km`]];
@@ -244,8 +285,9 @@ async function openDetail(s, fromList = false) {
   $('detail').replaceChildren(back, el('h2', { textContent: s.name }),
     el('p', { className: 'sub', textContent: s.country ? region.of(s.country) : '' }), wiki,
     el('dl', { className: 'facts' }, ...facts.flatMap(([a, b]) => [el('dt', { textContent: a }), el('dd', { textContent: b })])),
-    el('h3', { textContent: 'Verbindungen' }), trips, el('div', { className: 'actions' }, start));
+    el('h3', { textContent: 'Verbindungen' }), $('notice').hidden ? '' : el('p', { className: 'notice', textContent: $('notice').textContent }), trips, el('div', { className: 'actions' }, start));
   listScroll = scroller().scrollTop;
+  history.state?.detail || history.pushState({ detail: true }, '');
   $('results').hidden = $('form').hidden = true; $('detail').hidden = false; scroller().scrollTop = 0;
   if (fromList) back.focus({ preventScroll: true });
   if (s.place) loadWiki(s, wiki, ctl.signal).catch(() => {});
@@ -329,24 +371,36 @@ function setActive(i) {
   [...$('suggest').children].forEach((li, j) => { li.setAttribute('aria-selected', j === i); if (j === i) li.scrollIntoView({ block: 'nearest' }); });
   $('from').setAttribute('aria-activedescendant', i >= 0 ? `opt${i}` : '');
 }
-async function suggest() {
-  const q = $('from').value.trim();
-  searchCtl?.abort();
-  if (q.length < 2) return hideSuggest();
-  const ctl = searchCtl = new AbortController();
-  try { options = await ask('search', { q }, ctl.signal); }
-  catch (e) { if (e.name !== 'AbortError') message(e.message, true); return; }
-  if (ctl.signal.aborted) return;
-  $('suggest').replaceChildren(...(options.length ? options.map((o, i) => {
+function showOptions(list, done) {
+  const keep = active > 0 ? active : 0;
+  options = list;
+  $('suggest').replaceChildren(...(list.length ? list.map((o, i) => {
     const li = el('li', { id: `opt${i}`, role: 'option' }, o.name, el('span', { textContent: `${o.kind === 'city' ? 'Ort' : 'Bahnhof'}, ${o.country}` }));
     li.onpointerdown = e => { e.preventDefault(); resolveOrigin(o); };
     li.onpointermove = () => active !== i && setActive(i);
     return li;
-  }) : [el('li', { textContent: 'Kein Ort in Europa mit diesem Namen gefunden.' })]));
+  }) : [el('li', { textContent: done ? 'Kein Ort in Europa mit diesem Namen gefunden.' : 'Suche läuft …' })]));
   $('suggest').hidden = false; $('from').setAttribute('aria-expanded', 'true');
-  setActive(options.length ? 0 : -1);
+  setActive(list.length ? keep : -1);
 }
-$('from').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(suggest, 300); };
+/** Städte sofort, Bahnhöfe vom Fahrplandienst nach einer kurzen Tipppause */
+async function suggest() {
+  const q = $('from').value.trim();
+  searchCtl?.abort();
+  clearTimeout(searchTimer);
+  if (q.length < 2) return hideSuggest();
+  const ctl = searchCtl = new AbortController();
+  active = -1;
+  try {
+    const cities = await ask('cities', { q }, ctl.signal);
+    showOptions(cities, false);
+    searchTimer = setTimeout(async () => {
+      const stations = await ask('stations', { q }, ctl.signal).catch(() => []);
+      if (!ctl.signal.aborted) showOptions([...cities, ...stations], true);
+    }, 300);
+  } catch (e) { if (e.name !== 'AbortError') message(e.message, true); }
+}
+$('from').oninput = () => suggest();
 $('from').onfocus = () => $('from').select();
 $('from').onblur = () => { hideSuggest(); if (state.origin) $('from').value = state.origin.name; };
 $('from').onkeydown = async e => {
@@ -360,11 +414,21 @@ $('from').onkeydown = async e => {
     if (options[active]) resolveOrigin(options[active]);
   }
 };
+// Zurück-Taste und Escape schließen die Zielansicht, statt die Seite zu verlassen
+const goBack = () => history.state?.detail ? history.back() : closeDetail();
+addEventListener('popstate', () => { if (!$('detail').hidden) closeDetail(); });
+addEventListener('keydown', e => { if (e.key === 'Escape' && !$('detail').hidden) goBack(); });
 $('form').onsubmit = e => e.preventDefault();
 
 // --- Regler und Filter ----------------------------------------------------
-$('limit').oninput = () => { state.limit = +$('limit').value; if (!$('detail').hidden) closeDetail(); refresh(); };
-$('limit').onchange = () => { if (state.limit > (state.loaded || requested)) load(); };
+// Beim Ziehen folgt die Anzeige sofort, Karte und Liste ziehen in kurzen Abständen nach
+let dragTimer = 0;
+$('limit').oninput = () => {
+  state.limit = +$('limit').value;
+  drawLimit();
+  dragTimer ||= setTimeout(() => { dragTimer = 0; refresh(); }, 110);
+};
+$('limit').onchange = () => { if (state.limit > Math.max(state.loaded, requested)) load(true, state.loaded > 0); };
 let whenTimer;
 $('when').onchange = () => { clearTimeout(whenTimer); whenTimer = setTimeout(() => load(false), 600); };
 $('transfers').onchange = $('modes').onchange = () => load(false);
@@ -386,7 +450,9 @@ function saveHash() {
 }
 const h = new URLSearchParams(location.hash.slice(1));
 const tomorrow = new Date(Date.now() + 864e5), pad = n => String(n).padStart(2, '0');
-$('when').value = h.get('zeit') || `${tomorrow.getFullYear()}-${pad(tomorrow.getMonth() + 1)}-${pad(tomorrow.getDate())}T08:00`;
+const today = `${new Date().getFullYear()}-${pad(new Date().getMonth() + 1)}-${pad(new Date().getDate())}`;
+$('when').min = today + 'T00:00';
+$('when').value = h.get('zeit')?.slice(0, 10) >= today ? h.get('zeit') : `${tomorrow.getFullYear()}-${pad(tomorrow.getMonth() + 1)}-${pad(tomorrow.getDate())}T08:00`;
 state.limit = Math.min(24, Math.max(1, +h.get('h') || 5));
 $('limit').value = state.limit;
 state.origin = +h.get('lat') && +h.get('lon')
